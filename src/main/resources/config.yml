@@ -1,0 +1,231 @@
+# ============================================================
+#  TempleVIP 2.1.0 - config.yml
+#  Textos usam MiniMessage: <red>, <#ff8800>, <gradient:#ff0000:#0000ff>, <bold>
+#  Depois de editar use /templevip reload
+# ============================================================
+
+# ------------------------------------------------------------
+#  GRUPOS  (a chave e o NOME DO GRUPO NO LUCKPERMS, em minusculas)
+#  tipo: rank  -> OWNER, ADM, MOD, SUP...
+#  tipo: vip   -> AURA, PINK, OURO, PRATA, BRONZE...
+#  prioridade: o maior numero aparece quando o jogador tem varios
+#  tag.glifo: caractere da imagem da tag no resource pack (modo glifo)
+#  tag.texto/cor-*: aparencia da placa de texto (modo texto)
+#  cor / fogos: usadas na celebracao do VIP
+#  Para criar outro grupo, copie um bloco e troque a chave.
+# ------------------------------------------------------------
+grupos:
+  owner:
+    tipo: rank
+    nome: "OWNER"
+    prioridade: 1000
+    tag:
+      texto: "OWNER"
+      glifo: "\uE100"
+      cor-texto: "#FFFFFF"
+      cor-fundo: "#E8650A"
+      negrito: true
+      sombra: true
+    cor: "#E8650A"
+  administrador:
+    tipo: rank
+    nome: "ADM"
+    prioridade: 900
+    tag:
+      texto: "ADM"
+      glifo: "\uE101"
+      cor-texto: "#FFFFFF"
+      cor-fundo: "#D62828"
+      negrito: true
+      sombra: true
+    cor: "#D62828"
+  moderador:
+    tipo: rank
+    nome: "MOD"
+    prioridade: 800
+    tag:
+      texto: "MOD"
+      glifo: "\uE102"
+      cor-texto: "#FFFFFF"
+      cor-fundo: "#1E6FD9"
+      negrito: true
+      sombra: true
+    cor: "#1E6FD9"
+  suporte:
+    tipo: rank
+    nome: "SUP"
+    prioridade: 700
+    tag:
+      texto: "SUP"
+      glifo: "\uE103"
+      cor-texto: "#FFFFFF"
+      cor-fundo: "#1FA85A"
+      negrito: true
+      sombra: true
+    cor: "#1FA85A"
+  vip_aura:
+    tipo: vip
+    nome: "AURA"
+    prioridade: 500
+    tag:
+      texto: "AURA"
+      glifo: "\uE104"
+      cor-texto: "#FFFFFF"
+      cor-fundo: "#7B2CFF"
+      negrito: true
+      sombra: true
+    cor: "#B58CFF"
+    fogos: ["#7B2CFF", "#B58CFF", "#FFFFFF"]
+  vip_pink:
+    tipo: vip
+    nome: "PINK"
+    prioridade: 400
+    tag:
+      texto: "PINK"
+      glifo: "\uE105"
+      cor-texto: "#FFFFFF"
+      cor-fundo: "#FF4FA3"
+      negrito: true
+      sombra: true
+    cor: "#FF7FBF"
+    fogos: ["#FF4FA3", "#FFB3D9", "#FFFFFF"]
+  vip_ouro:
+    tipo: vip
+    nome: "OURO"
+    prioridade: 300
+    tag:
+      texto: "OURO"
+      glifo: "\uE106"
+      cor-texto: "#FFFFFF"
+      cor-fundo: "#E6A800"
+      negrito: true
+      sombra: true
+    cor: "#FFC933"
+    fogos: ["#FFC933", "#FFF0A8", "#FF9A00"]
+  vip_prata:
+    tipo: vip
+    nome: "PRATA"
+    prioridade: 200
+    tag:
+      texto: "PRATA"
+      glifo: "\uE107"
+      cor-texto: "#FFFFFF"
+      cor-fundo: "#8E99A4"
+      negrito: true
+      sombra: true
+    cor: "#D5DCE3"
+    fogos: ["#C0C7CF", "#FFFFFF", "#8E99A4"]
+  vip_bronze:
+    tipo: vip
+    nome: "BRONZE"
+    prioridade: 100
+    tag:
+      texto: "BRONZE"
+      glifo: "\uE108"
+      cor-texto: "#FFFFFF"
+      cor-fundo: "#B5651D"
+      negrito: true
+      sombra: true
+    cor: "#E08A3C"
+    fogos: ["#B5651D", "#E08A3C", "#FFD3A1"]
+
+# ------------------------------------------------------------
+#  TAGS QUADRADAS EM CIMA DA CABECA
+# ------------------------------------------------------------
+tags:
+  ativado: true
+  modo: "glifo"              # "glifo" = imagens do resource pack | "texto" = placa de texto colorida (sem pack)
+  ordem: ["rank", "vip"]     # de cima para baixo
+  altura-base: 0.70          # altura da placa mais baixa, logo acima do nick (suba/desca de 0.05 em 0.05)
+  espacamento: 0.30          # distancia entre as placas empilhadas
+  escala: 1.0
+  opacidade-fundo: 255       # 0 a 255
+  distancia-visao: 0.6       # multiplicador da distancia em que a placa aparece
+  ocultar-de-si-mesmo: true  # o dono nao ve a propria placa
+
+# ------------------------------------------------------------
+#  RESOURCE PACK DAS TAGS (TempleVIP-Tags-Pack.zip)
+#  Hospede o zip num link direto (ex.: release do GitHub) e cole abaixo.
+#  Deixe url vazio se voce ja coloca o pack no server.properties.
+# ------------------------------------------------------------
+pacote:
+  url: ""
+  sha1: "7b3fca24c8acf3b36ce8b9aba791bf04340f563e"
+  obrigatorio: false
+  mensagem: "<yellow>Aceite o pacote de texturas para ver as tags do servidor.</yellow>"
+
+# ------------------------------------------------------------
+#  CELEBRACAO PARA QUEM RECEBEU O VIP
+#  Dispara sempre que o jogador ganha um grupo tipo vip no LuckPerms
+#  (por /vip, /lp user X parent add, painel web, etc.)
+#  Variaveis: <jogador> <vip>
+#  Musica/som: "som;volume;pitch;atraso_em_ticks"
+# ------------------------------------------------------------
+celebracao:
+  ativado: true
+  titulo: "<gradient:#ff5555:#ffaa00:#ffff55:#55ff55:#55ffff:#ff55ff><bold>PARABÉNS!</bold></gradient>"
+  subtitulo: "<white>Por adquirir nosso VIP</white> <dark_gray>-</dark_gray> <vip>"
+  chat:
+    - ""
+    - "<gradient:#ff5555:#ffaa00:#ffff55:#55ff55:#55ffff:#ff55ff><strikethrough>                                        </strikethrough></gradient>"
+    - "   <yellow><bold>PARABÉNS, <jogador>!</bold></yellow>"
+    - "   <white>Você adquiriu nosso VIP</white> <dark_gray>-</dark_gray> <vip>"
+    - "   <green>Aproveite todas as vantagens!</green>"
+    - "<gradient:#ff5555:#ffaa00:#ffff55:#55ff55:#55ffff:#ff55ff><strikethrough>                                        </strikethrough></gradient>"
+    - ""
+  fogos:
+    quantidade: 12
+    intervalo-ticks: 8
+    raio: 3.0
+    poder: 1
+  musica:
+    - "entity.player.levelup;1.0;1.0;0"
+    - "block.note_block.pling;1.0;1.059;2"
+    - "block.note_block.pling;1.0;1.335;5"
+    - "block.note_block.pling;1.0;1.587;8"
+    - "block.note_block.pling;1.0;1.335;11"
+    - "block.note_block.pling;1.0;1.587;14"
+    - "block.note_block.pling;1.0;1.782;17"
+    - "block.note_block.pling;1.0;2.0;21"
+    - "block.note_block.bell;1.0;1.059;24"
+    - "block.note_block.bell;1.0;1.335;24"
+    - "block.note_block.bell;1.0;1.587;24"
+    - "ui.toast.challenge_complete;1.0;1.0;28"
+
+# ------------------------------------------------------------
+#  ANUNCIO PARA TODO O SERVIDOR
+# ------------------------------------------------------------
+global:
+  ativado: true
+  titulo: "<jogador>"
+  subtitulo: "<white>acaba de adquirir o VIP</white> <vip><white>!</white>"
+  chat:
+    - ""
+    - "<gradient:#ff5555:#ffaa00:#ffff55:#55ff55:#55ffff:#ff55ff><strikethrough>                                        </strikethrough></gradient>"
+    - "   <yellow><bold><jogador></bold></yellow> <white>acaba de adquirir o VIP</white> <vip><white>!</white>"
+    - "   <gray>Quer o seu também? Fale com a staff!</gray>"
+    - "<gradient:#ff5555:#ffaa00:#ffff55:#55ff55:#55ffff:#ff55ff><strikethrough>                                        </strikethrough></gradient>"
+    - ""
+  som:
+    - "entity.firework_rocket.launch;1.0;1.0;0"
+    - "entity.firework_rocket.twinkle;1.0;1.0;12"
+    - "entity.player.levelup;0.8;1.2;16"
+
+# ------------------------------------------------------------
+#  MENSAGENS DOS COMANDOS
+#  Variaveis: <jogador> <grupo> <tempo>
+# ------------------------------------------------------------
+mensagens:
+  sem-permissao: "<red>Apenas operadores podem usar este comando.</red>"
+  uso-vip: "<yellow>Uso: <white>/vip <jogador> <vip> <temp|perm> [tempo]</white> <gray>| /vip remover <jogador> <vip> | /vip guia</gray></yellow>"
+  uso-rank: "<yellow>Uso: <white>/rank <jogador> <rank> <temp|perm> [tempo]</white> <gray>| /rank remover <jogador> <rank> | /rank guia</gray></yellow>"
+  grupo-invalido: "<red>Esse grupo não existe na config. Use <white>/<comando> guia</white> para ver a lista.</red>"
+  modo-invalido: "<red>Use <white>temp</white> ou <white>perm</white>.</red>"
+  tempo-invalido: "<red>Tempo inválido. Exemplos: <white>30s 10m 12h 30d 2w 1mo 1d12h</white></red>"
+  jogador-nao-encontrado: "<red>Jogador <white><jogador></white> não encontrado.</red>"
+  grupo-inexistente-lp: "<red>O grupo <white><grupo></white> não existe no LuckPerms. Crie com <white>/lp creategroup</white>.</red>"
+  erro: "<red>Ocorreu um erro ao falar com o LuckPerms. Veja o console.</red>"
+  dado-perm: "<green>Pronto!</green> <white><jogador></white> agora tem <grupo> <gray>(permanente)</gray>"
+  dado-temp: "<green>Pronto!</green> <white><jogador></white> agora tem <grupo> <gray>por <white><tempo></white></gray>"
+  removido: "<green>Removido <grupo> de <white><jogador></white>.</green>"
+  recarregado: "<green>TempleVIP recarregado.</green>"
