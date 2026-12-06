@@ -1,0 +1,1016 @@
+package br.templevip;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextColor;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
+import net.kyori.adventure.title.Title;
+
+import net.luckperms.api.LuckPerms;
+import net.luckperms.api.event.EventSubscription;
+import net.luckperms.api.event.node.NodeAddEvent;
+import net.luckperms.api.event.user.UserDataRecalculateEvent;
+import net.luckperms.api.model.data.TemporaryNodeMergeStrategy;
+import net.luckperms.api.model.group.Group;
+import net.luckperms.api.model.user.User;
+import net.luckperms.api.model.user.UserManager;
+import net.luckperms.api.node.NodeType;
+import net.luckperms.api.node.types.InheritanceNode;
+
+import org.bukkit.Bukkit;
+import org.bukkit.Color;
+import org.bukkit.FireworkEffect;
+import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
+import org.bukkit.SoundCategory;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandExecutor;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.entity.Display;
+import org.bukkit.entity.Firework;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.TextDisplay;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.meta.FireworkMeta;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.RegisteredServiceProvider;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.Transformation;
+import org.joml.AxisAngle4f;
+import org.joml.Vector3f;
+
+/**
+ * TempleVIP 2.0.0
+ * - /vip e /rank (somente OP) que aplicam grupos no LuckPerms
+ * - Celebracao (titulo, fogos, musica, anuncio global) quando alguem ganha um VIP
+ * - Tags quadradas pixeladas em cima da cabeca, lidas dos grupos do LuckPerms
+ */
+public final class TempleVIP extends JavaPlugin {
+
+    public static final MiniMessage MM = MiniMessage.miniMessage();
+
+    private LuckPerms lp;
+    private final Map<String, GroupDef> grupos = new LinkedHashMap<>();
+    private final List<EventSubscription<?>> subs = new ArrayList<>();
+    private LpService lpService;
+    private Celebration celebration;
+    private TagManager tagManager;
+    private NamespacedKey fogoKey;
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+
+        RegisteredServiceProvider<LuckPerms> rsp = getServer().getServicesManager().getRegistration(LuckPerms.class);
+        if (rsp == null) {
+            getLogger().severe("LuckPerms nao encontrado! Desativando o TempleVIP.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        lp = rsp.getProvider();
+        fogoKey = new NamespacedKey(this, "fogo_festa");
+
+        carregarGrupos();
+
+        lpService = new LpService(this, lp);
+        celebration = new Celebration(this);
+        tagManager = new TagManager(this, lp);
+
+        Comandos vip = new Comandos(this, GroupDef.Tipo.VIP);
+        Comandos rank = new Comandos(this, GroupDef.Tipo.RANK);
+        getCommand("vip").setExecutor(vip);
+        getCommand("vip").setTabCompleter(vip);
+        getCommand("rank").setExecutor(rank);
+        getCommand("rank").setTabCompleter(rank);
+
+        TempleCmd principal = new TempleCmd(this);
+        getCommand("templevip").setExecutor(principal);
+        getCommand("templevip").setTabCompleter(principal);
+
+        getServer().getPluginManager().registerEvents(new Eventos(this), this);
+        registrarLuckPerms();
+        tagManager.iniciar();
+
+        getLogger().info("TempleVIP ativado com " + grupos.size() + " grupos configurados.");
+    }
+
+    @Override
+    public void onDisable() {
+        for (EventSubscription<?> s : subs) {
+            try {
+                s.close();
+            } catch (Exception ignored) {
+            }
+        }
+        subs.clear();
+        if (tagManager != null) {
+            tagManager.parar();
+            tagManager.removerTodos();
+        }
+    }
+
+    /** Le os grupos do config.yml. */
+    void carregarGrupos() {
+        grupos.clear();
+        ConfigurationSection s = getConfig().getConfigurationSection("grupos");
+        if (s == null) {
+            return;
+        }
+        for (String id : s.getKeys(false)) {
+            ConfigurationSection g = s.getConfigurationSection(id);
+            if (g == null) {
+                continue;
+            }
+            GroupDef.Tipo tipo = "rank".equalsIgnoreCase(g.getString("tipo", "vip")) ? GroupDef.Tipo.RANK : GroupDef.Tipo.VIP;
+            String nome = g.getString("nome", id.toUpperCase(Locale.ROOT));
+            String fundo = g.getString("tag.cor-fundo", "#555555");
+            List<String> fogos = g.getStringList("fogos");
+            GroupDef def = new GroupDef(
+                    id.toLowerCase(Locale.ROOT),
+                    tipo,
+                    nome,
+                    g.getInt("prioridade", 0),
+                    g.getString("tag.texto", nome),
+                    g.getString("tag.cor-texto", "#FFFFFF"),
+                    fundo,
+                    g.getBoolean("tag.negrito", true),
+                    g.getBoolean("tag.sombra", true),
+                    g.getString("cor", fundo),
+                    fogos,
+                    g.getString("tag.glifo", ""));
+            grupos.put(def.id(), def);
+        }
+    }
+
+    void recarregar() {
+        reloadConfig();
+        carregarGrupos();
+        tagManager.iniciar();
+    }
+
+    /** Eventos do LuckPerms: celebracao ao ganhar VIP e atualizacao das tags. */
+    private void registrarLuckPerms() {
+        subs.add(lp.getEventBus().subscribe(this, NodeAddEvent.class, e -> {
+            if (!e.isUser()) {
+                return;
+            }
+            if (!(e.getNode() instanceof InheritanceNode in)) {
+                return;
+            }
+            GroupDef g = grupo(in.getGroupName());
+            if (g == null || g.tipo() != GroupDef.Tipo.VIP) {
+                return;
+            }
+            if (!(e.getTarget() instanceof User u)) {
+                return;
+            }
+            UUID id = u.getUniqueId();
+            Bukkit.getScheduler().runTask(this, () -> {
+                Player p = Bukkit.getPlayer(id);
+                if (p != null && p.isOnline()) {
+                    celebration.celebrar(p, g);
+                }
+            });
+        }));
+
+        subs.add(lp.getEventBus().subscribe(this, UserDataRecalculateEvent.class, e -> {
+            UUID id = e.getUser().getUniqueId();
+            Bukkit.getScheduler().runTask(this, () -> {
+                Player p = Bukkit.getPlayer(id);
+                if (p != null && p.isOnline()) {
+                    tagManager.revisar(p);
+                }
+            });
+        }));
+    }
+
+    GroupDef grupo(String nome) {
+        if (nome == null) {
+            return null;
+        }
+        String k = nome.toLowerCase(Locale.ROOT);
+        GroupDef g = grupos.get(k);
+        if (g == null) {
+            g = grupos.get("vip_" + k);
+        }
+        return g;
+    }
+
+    Map<String, GroupDef> grupos() {
+        return grupos;
+    }
+
+    LpService lpService() {
+        return lpService;
+    }
+
+    Celebration celebration() {
+        return celebration;
+    }
+
+    TagManager tags() {
+        return tagManager;
+    }
+
+    NamespacedKey fogoKey() {
+        return fogoKey;
+    }
+
+    Component msg(String chave, TagResolver... r) {
+        String s = getConfig().getString("mensagens." + chave, "<red>Mensagem ausente: " + chave + "</red>");
+        return MM.deserialize(s, r);
+    }
+}
+
+/** Definicao de um grupo (rank ou vip) lida do config.yml. */
+record GroupDef(String id, Tipo tipo, String nome, int prioridade, String tagTexto, String corTexto,
+                String corFundo, boolean negrito, boolean sombra, String cor, List<String> fogos, String glifo) {
+    enum Tipo { RANK, VIP }
+
+    Component nomeColorido() {
+        return Component.text(nome).color(U.tc(cor)).decoration(TextDecoration.BOLD, true);
+    }
+}
+
+final class U {
+    private U() {
+    }
+
+    static TextColor tc(String hex) {
+        TextColor c = TextColor.fromHexString(hex == null ? "#FFFFFF" : hex);
+        return c == null ? NamedTextColor.WHITE : c;
+    }
+
+    static Color bk(String hex) {
+        TextColor c = tc(hex);
+        return Color.fromRGB(c.red(), c.green(), c.blue());
+    }
+
+    static float num(String[] x, int i, float padrao) {
+        if (x.length <= i) {
+            return padrao;
+        }
+        try {
+            return Float.parseFloat(x[i].trim());
+        } catch (NumberFormatException e) {
+            return padrao;
+        }
+    }
+}
+
+/** Converte 30s, 10m, 12h, 30d, 2w, 1mo e combinacoes (1d12h). */
+final class Tempo {
+    private static final Pattern P = Pattern.compile("(\\d+)(mo|s|m|h|d|w)");
+
+    private Tempo() {
+    }
+
+    static Duration parse(String texto) {
+        if (texto == null) {
+            return null;
+        }
+        String s = texto.toLowerCase(Locale.ROOT).trim();
+        Matcher m = P.matcher(s);
+        long seg = 0;
+        int pos = 0;
+        try {
+            while (m.find()) {
+                if (m.start() != pos) {
+                    return null;
+                }
+                pos = m.end();
+                long n = Long.parseLong(m.group(1));
+                switch (m.group(2)) {
+                    case "s" -> seg += n;
+                    case "m" -> seg += n * 60;
+                    case "h" -> seg += n * 3600;
+                    case "d" -> seg += n * 86400;
+                    case "w" -> seg += n * 604800;
+                    case "mo" -> seg += n * 2592000;
+                    default -> {
+                        return null;
+                    }
+                }
+            }
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        if (pos != s.length() || seg <= 0) {
+            return null;
+        }
+        return Duration.ofSeconds(seg);
+    }
+
+    static String formatar(Duration d) {
+        long t = d.getSeconds();
+        StringBuilder sb = new StringBuilder();
+        long dias = t / 86400;
+        t %= 86400;
+        long h = t / 3600;
+        t %= 3600;
+        long min = t / 60;
+        long s = t % 60;
+        if (dias > 0) {
+            sb.append(dias).append("d ");
+        }
+        if (h > 0) {
+            sb.append(h).append("h ");
+        }
+        if (min > 0) {
+            sb.append(min).append("min ");
+        }
+        if (s > 0 || sb.length() == 0) {
+            sb.append(s).append("s");
+        }
+        return sb.toString().trim();
+    }
+}
+
+/** Aplica e remove grupos usando a API do LuckPerms (equivale aos /lp user ... parent ...). */
+final class LpService {
+    private final TempleVIP plugin;
+    private final LuckPerms lp;
+
+    LpService(TempleVIP plugin, LuckPerms lp) {
+        this.plugin = plugin;
+        this.lp = lp;
+    }
+
+    /** Retorna null em caso de sucesso, ou a chave da mensagem de erro. */
+    CompletableFuture<String> dar(String nome, GroupDef g, Duration dur) {
+        if (lp.getGroupManager().getGroup(g.id()) == null) {
+            return CompletableFuture.completedFuture("grupo-inexistente-lp");
+        }
+        UserManager um = lp.getUserManager();
+        return um.lookupUniqueId(nome).thenCompose(uuid -> {
+            if (uuid == null) {
+                return CompletableFuture.completedFuture("jogador-nao-encontrado");
+            }
+            return um.modifyUser(uuid, user -> aplicar(user, g, dur)).thenApply(v -> (String) null);
+        });
+    }
+
+    CompletableFuture<String> remover(String nome, GroupDef g) {
+        UserManager um = lp.getUserManager();
+        return um.lookupUniqueId(nome).thenCompose(uuid -> {
+            if (uuid == null) {
+                return CompletableFuture.completedFuture("jogador-nao-encontrado");
+            }
+            return um.modifyUser(uuid, user -> {
+                for (InheritanceNode n : new ArrayList<>(user.getNodes(NodeType.INHERITANCE))) {
+                    if (n.getGroupName().equalsIgnoreCase(g.id())) {
+                        user.data().remove(n);
+                    }
+                }
+            }).thenApply(v -> (String) null);
+        });
+    }
+
+    private void aplicar(User user, GroupDef g, Duration dur) {
+        if (dur == null) {
+            // Permanente: remove outros ranks (so entre os ranks configurados) e o mesmo grupo antigo.
+            for (InheritanceNode n : new ArrayList<>(user.getNodes(NodeType.INHERITANCE))) {
+                GroupDef outro = plugin.grupo(n.getGroupName());
+                boolean mesmo = n.getGroupName().equalsIgnoreCase(g.id());
+                boolean outroRank = g.tipo() == GroupDef.Tipo.RANK && outro != null
+                        && outro.tipo() == GroupDef.Tipo.RANK;
+                if (mesmo || outroRank) {
+                    user.data().remove(n);
+                }
+            }
+            user.data().add(InheritanceNode.builder(g.id()).build());
+        } else {
+            user.data().add(InheritanceNode.builder(g.id()).expiry(dur).build(),
+                    TemporaryNodeMergeStrategy.ADD_NEW_DURATION_TO_EXISTING);
+        }
+    }
+}
+
+/** /vip e /rank: somente OP. */
+final class Comandos implements CommandExecutor, TabCompleter {
+    private final TempleVIP plugin;
+    private final GroupDef.Tipo tipo;
+
+    Comandos(TempleVIP plugin, GroupDef.Tipo tipo) {
+        this.plugin = plugin;
+        this.tipo = tipo;
+    }
+
+    private String chaveUso() {
+        return tipo == GroupDef.Tipo.VIP ? "uso-vip" : "uso-rank";
+    }
+
+    @Override
+    public boolean onCommand(CommandSender s, Command c, String label, String[] a) {
+        if (!s.isOp()) {
+            s.sendMessage(plugin.msg("sem-permissao"));
+            return true;
+        }
+        if (a.length == 0) {
+            s.sendMessage(plugin.msg(chaveUso()));
+            guia(s);
+            return true;
+        }
+        if (a[0].equalsIgnoreCase("guia") || a[0].equalsIgnoreCase("lista") || a[0].equalsIgnoreCase("ajuda")) {
+            guia(s);
+            return true;
+        }
+
+        TagResolver cmd = Placeholder.unparsed("comando", label);
+
+        if (a[0].equalsIgnoreCase("remover")) {
+            if (a.length < 3) {
+                s.sendMessage(plugin.msg(chaveUso()));
+                return true;
+            }
+            GroupDef g = plugin.grupo(a[2]);
+            if (g == null || g.tipo() != tipo) {
+                s.sendMessage(plugin.msg("grupo-invalido", cmd));
+                return true;
+            }
+            String jogador = a[1];
+            plugin.lpService().remover(jogador, g).handle((erro, ex) -> {
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (ex != null) {
+                        plugin.getLogger().warning("Erro ao remover grupo: " + ex);
+                        s.sendMessage(plugin.msg("erro"));
+                    } else if (erro != null) {
+                        s.sendMessage(plugin.msg(erro, Placeholder.unparsed("jogador", jogador),
+                                Placeholder.component("grupo", g.nomeColorido())));
+                    } else {
+                        s.sendMessage(plugin.msg("removido", Placeholder.unparsed("jogador", jogador),
+                                Placeholder.component("grupo", g.nomeColorido())));
+                    }
+                });
+                return null;
+            });
+            return true;
+        }
+
+        if (a.length < 3) {
+            s.sendMessage(plugin.msg(chaveUso()));
+            return true;
+        }
+
+        String jogador = a[0];
+        GroupDef g = plugin.grupo(a[1]);
+        if (g == null || g.tipo() != tipo) {
+            s.sendMessage(plugin.msg("grupo-invalido", cmd));
+            return true;
+        }
+
+        String modo = a[2].toLowerCase(Locale.ROOT);
+        boolean temp;
+        if (modo.equals("temp") || modo.equals("temporario") || modo.equals("temporário")) {
+            temp = true;
+        } else if (modo.equals("perm") || modo.equals("permanente")) {
+            temp = false;
+        } else {
+            s.sendMessage(plugin.msg("modo-invalido"));
+            return true;
+        }
+
+        Duration dur = null;
+        if (temp) {
+            if (a.length < 4) {
+                s.sendMessage(plugin.msg(chaveUso()));
+                return true;
+            }
+            dur = Tempo.parse(a[3]);
+            if (dur == null) {
+                s.sendMessage(plugin.msg("tempo-invalido"));
+                return true;
+            }
+        }
+
+        final Duration duracao = dur;
+        plugin.lpService().dar(jogador, g, duracao).handle((erro, ex) -> {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                TagResolver r = TagResolver.resolver(
+                        Placeholder.unparsed("jogador", jogador),
+                        Placeholder.component("grupo", g.nomeColorido()),
+                        Placeholder.unparsed("tempo", duracao == null ? "" : Tempo.formatar(duracao)));
+                if (ex != null) {
+                    plugin.getLogger().warning("Erro ao aplicar grupo: " + ex);
+                    s.sendMessage(plugin.msg("erro"));
+                } else if (erro != null) {
+                    s.sendMessage(plugin.msg(erro, r));
+                } else {
+                    s.sendMessage(plugin.msg(duracao == null ? "dado-perm" : "dado-temp", r));
+                }
+            });
+            return null;
+        });
+        return true;
+    }
+
+    private void guia(CommandSender s) {
+        boolean vip = tipo == GroupDef.Tipo.VIP;
+        s.sendMessage(TempleVIP.MM.deserialize(vip
+                ? "<gold><bold>VIPs disponíveis</bold></gold> <gray>(/vip <jogador> <nome> <temp|perm> [tempo])</gray>"
+                : "<gold><bold>Ranks disponíveis</bold></gold> <gray>(/rank <jogador> <nome> <temp|perm> [tempo])</gray>"));
+        for (GroupDef g : plugin.grupos().values()) {
+            if (g.tipo() != tipo) {
+                continue;
+            }
+            s.sendMessage(Component.text(" ").append(g.nomeColorido())
+                    .append(Component.text(" - grupo LuckPerms: ", NamedTextColor.DARK_GRAY))
+                    .append(Component.text(g.id(), NamedTextColor.GRAY)));
+        }
+        s.sendMessage(TempleVIP.MM.deserialize("<gray>Tempo: 30s, 10m, 12h, 30d, 2w, 1mo, 1d12h</gray>"));
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender s, Command c, String l, String[] a) {
+        List<String> out = new ArrayList<>();
+        if (!s.isOp()) {
+            return out;
+        }
+        String ultimo = a.length == 0 ? "" : a[a.length - 1].toLowerCase(Locale.ROOT);
+        boolean rem = a.length > 0 && a[0].equalsIgnoreCase("remover");
+        if (a.length == 1) {
+            out.add("guia");
+            out.add("remover");
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                out.add(p.getName());
+            }
+        } else if (rem) {
+            if (a.length == 2) {
+                for (Player p : Bukkit.getOnlinePlayers()) {
+                    out.add(p.getName());
+                }
+            } else if (a.length == 3) {
+                addGrupos(out);
+            }
+        } else if (a.length == 2) {
+            addGrupos(out);
+        } else if (a.length == 3) {
+            out.add("temp");
+            out.add("perm");
+        } else if (a.length == 4 && a[2].toLowerCase(Locale.ROOT).startsWith("t")) {
+            out.addAll(List.of("30m", "12h", "7d", "30d", "2w", "1mo"));
+        }
+        out.removeIf(x -> !x.toLowerCase(Locale.ROOT).startsWith(ultimo));
+        return out;
+    }
+
+    private void addGrupos(List<String> out) {
+        for (GroupDef g : plugin.grupos().values()) {
+            if (g.tipo() == tipo) {
+                out.add(g.id());
+            }
+        }
+    }
+}
+
+/** /templevip reload */
+final class TempleCmd implements CommandExecutor, TabCompleter {
+    private final TempleVIP plugin;
+
+    TempleCmd(TempleVIP plugin) {
+        this.plugin = plugin;
+    }
+
+    @Override
+    public boolean onCommand(CommandSender s, Command c, String label, String[] a) {
+        if (!s.isOp()) {
+            s.sendMessage(plugin.msg("sem-permissao"));
+            return true;
+        }
+        if (a.length >= 1 && a[0].equalsIgnoreCase("reload")) {
+            plugin.recarregar();
+            s.sendMessage(plugin.msg("recarregado"));
+        } else {
+            s.sendMessage(TempleVIP.MM.deserialize("<yellow>Uso: <white>/templevip reload</white></yellow>"));
+        }
+        return true;
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender s, Command c, String l, String[] a) {
+        if (s.isOp() && a.length == 1) {
+            return List.of("reload");
+        }
+        return List.of();
+    }
+}
+
+/** Eventos do Bukkit. */
+final class Eventos implements Listener {
+    private final TempleVIP plugin;
+
+    Eventos(TempleVIP plugin) {
+        this.plugin = plugin;
+    }
+
+    @EventHandler
+    public void entrar(PlayerJoinEvent e) {
+        Player p = e.getPlayer();
+        enviarPacote(p);
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (p.isOnline()) {
+                plugin.tags().atualizar(p);
+            }
+        }, 20L);
+    }
+
+    /** Envia o resource pack das tags se pacote.url estiver preenchido no config.yml. */
+    private void enviarPacote(Player p) {
+        FileConfiguration c = plugin.getConfig();
+        String url = c.getString("pacote.url", "");
+        if (url == null || url.isBlank()) {
+            return;
+        }
+        byte[] hash = null;
+        String sha = c.getString("pacote.sha1", "");
+        if (sha != null && sha.length() == 40) {
+            try {
+                hash = new byte[20];
+                for (int i = 0; i < 20; i++) {
+                    hash[i] = (byte) Integer.parseInt(sha.substring(i * 2, i * 2 + 2), 16);
+                }
+            } catch (NumberFormatException ex) {
+                hash = null;
+            }
+        }
+        Component aviso = TempleVIP.MM.deserialize(c.getString("pacote.mensagem", "<yellow>Aceite o pacote de texturas para ver as tags.</yellow>"));
+        UUID id = UUID.nameUUIDFromBytes("templevip-tags".getBytes());
+        p.setResourcePack(id, url, hash, aviso, c.getBoolean("pacote.obrigatorio", false));
+    }
+
+    @EventHandler
+    public void sair(PlayerQuitEvent e) {
+        plugin.tags().remover(e.getPlayer());
+    }
+
+    /** Fogos da celebracao nunca causam dano. */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void danoFogos(EntityDamageByEntityEvent e) {
+        if (e.getDamager() instanceof Firework f
+                && f.getPersistentDataContainer().has(plugin.fogoKey(), PersistentDataType.BYTE)) {
+            e.setCancelled(true);
+        }
+    }
+}
+
+/** Titulo, fogos, musica e anuncio global. */
+final class Celebration {
+    private static final FireworkEffect.Type[] TIPOS = {
+            FireworkEffect.Type.BALL_LARGE, FireworkEffect.Type.STAR,
+            FireworkEffect.Type.BURST, FireworkEffect.Type.BALL
+    };
+
+    private final TempleVIP plugin;
+    private final Map<String, Long> recentes = new HashMap<>();
+
+    Celebration(TempleVIP plugin) {
+        this.plugin = plugin;
+    }
+
+    void celebrar(Player p, GroupDef g) {
+        FileConfiguration c = plugin.getConfig();
+        if (!c.getBoolean("celebracao.ativado", true)) {
+            return;
+        }
+        String chave = p.getUniqueId() + ":" + g.id();
+        long agora = System.currentTimeMillis();
+        Long ultimo = recentes.get(chave);
+        if (ultimo != null && agora - ultimo < 3000) {
+            return;
+        }
+        recentes.put(chave, agora);
+
+        MiniMessage mm = TempleVIP.MM;
+        TagResolver r = TagResolver.resolver(
+                Placeholder.unparsed("jogador", p.getName()),
+                Placeholder.component("vip", g.nomeColorido()));
+        Title.Times tempos = Title.Times.times(Duration.ofMillis(500), Duration.ofSeconds(5), Duration.ofSeconds(1));
+
+        // Quem recebeu
+        p.showTitle(Title.title(
+                mm.deserialize(c.getString("celebracao.titulo", ""), r),
+                mm.deserialize(c.getString("celebracao.subtitulo", ""), r),
+                tempos));
+        for (String linha : c.getStringList("celebracao.chat")) {
+            p.sendMessage(mm.deserialize(linha, r));
+        }
+        tocar(p, c.getStringList("celebracao.musica"));
+        fogos(p, g);
+
+        // Todos os jogadores
+        if (c.getBoolean("global.ativado", true)) {
+            for (Player o : Bukkit.getOnlinePlayers()) {
+                if (!o.getUniqueId().equals(p.getUniqueId())) {
+                    o.showTitle(Title.title(
+                            mm.deserialize(c.getString("global.titulo", ""), r),
+                            mm.deserialize(c.getString("global.subtitulo", ""), r),
+                            tempos));
+                }
+                for (String linha : c.getStringList("global.chat")) {
+                    o.sendMessage(mm.deserialize(linha, r));
+                }
+                tocar(o, c.getStringList("global.som"));
+            }
+        }
+    }
+
+    private void tocar(Player p, List<String> lista) {
+        for (String linha : lista) {
+            String[] x = linha.split(";");
+            if (x.length < 1 || x[0].isBlank()) {
+                continue;
+            }
+            String som = x[0].trim();
+            float volume = U.num(x, 1, 1.0f);
+            float pitch = U.num(x, 2, 1.0f);
+            long atraso = (long) U.num(x, 3, 0f);
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                if (p.isOnline()) {
+                    p.playSound(p.getLocation(), som, SoundCategory.MASTER, volume, pitch);
+                }
+            }, Math.max(1L, atraso));
+        }
+    }
+
+    private void fogos(Player p, GroupDef g) {
+        FileConfiguration c = plugin.getConfig();
+        final int quantidade = c.getInt("celebracao.fogos.quantidade", 12);
+        final long intervalo = Math.max(1L, c.getLong("celebracao.fogos.intervalo-ticks", 8L));
+        final double raio = c.getDouble("celebracao.fogos.raio", 3.0);
+        final int poder = c.getInt("celebracao.fogos.poder", 1);
+
+        List<String> hex = g.fogos().isEmpty() ? List.of(g.cor()) : g.fogos();
+        List<Color> cores = new ArrayList<>();
+        for (String h : hex) {
+            cores.add(U.bk(h));
+        }
+
+        new BukkitRunnable() {
+            int feitos = 0;
+
+            @Override
+            public void run() {
+                if (!p.isOnline() || feitos >= quantidade) {
+                    cancel();
+                    return;
+                }
+                feitos++;
+                ThreadLocalRandom rnd = ThreadLocalRandom.current();
+                double ang = rnd.nextDouble() * Math.PI * 2;
+                double dist = rnd.nextDouble() * raio;
+                Location l = p.getLocation().clone().add(Math.cos(ang) * dist, 0, Math.sin(ang) * dist);
+                FireworkEffect efeito = FireworkEffect.builder()
+                        .with(TIPOS[rnd.nextInt(TIPOS.length)])
+                        .withColor(cores)
+                        .withFade(cores.get(rnd.nextInt(cores.size())))
+                        .flicker(true)
+                        .trail(true)
+                        .build();
+                l.getWorld().spawn(l, Firework.class, f -> {
+                    FireworkMeta meta = f.getFireworkMeta();
+                    meta.addEffect(efeito);
+                    meta.setPower(poder);
+                    f.setFireworkMeta(meta);
+                    f.getPersistentDataContainer().set(plugin.fogoKey(), PersistentDataType.BYTE, (byte) 1);
+                });
+            }
+        }.runTaskTimer(plugin, 5L, intervalo);
+    }
+}
+
+/** Placas quadradas pixeladas em cima da cabeca (TextDisplay montado no jogador). */
+final class TagManager {
+    private final TempleVIP plugin;
+    private final LuckPerms lp;
+    private final Map<UUID, List<TextDisplay>> displays = new HashMap<>();
+    private final Map<UUID, String> assinaturas = new HashMap<>();
+    private BukkitTask tarefa;
+
+    TagManager(TempleVIP plugin, LuckPerms lp) {
+        this.plugin = plugin;
+        this.lp = lp;
+    }
+
+    void iniciar() {
+        parar();
+        removerTodos();
+        tarefa = Bukkit.getScheduler().runTaskTimer(plugin, this::manter, 40L, 20L);
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            atualizar(p);
+        }
+    }
+
+    void parar() {
+        if (tarefa != null) {
+            tarefa.cancel();
+            tarefa = null;
+        }
+    }
+
+    void removerTodos() {
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            remover(p);
+        }
+        for (List<TextDisplay> l : displays.values()) {
+            for (TextDisplay d : l) {
+                d.remove();
+            }
+        }
+        displays.clear();
+        assinaturas.clear();
+    }
+
+    void remover(Player p) {
+        List<TextDisplay> l = displays.remove(p.getUniqueId());
+        assinaturas.remove(p.getUniqueId());
+        if (l != null) {
+            for (TextDisplay d : l) {
+                d.remove();
+            }
+        }
+    }
+
+    /** Reconstroi as placas do jogador. */
+    void atualizar(Player p) {
+        remover(p);
+        if (!plugin.getConfig().getBoolean("tags.ativado", true) || p.isDead()) {
+            return;
+        }
+        List<GroupDef> alvo = escolher(p);
+        if (alvo.isEmpty()) {
+            return;
+        }
+        List<TextDisplay> lista = new ArrayList<>();
+        double base = plugin.getConfig().getDouble("tags.altura-base", 0.55);
+        double esp = plugin.getConfig().getDouble("tags.espacamento", 0.32);
+        for (int i = 0; i < alvo.size(); i++) {
+            int linhaDeBaixo = alvo.size() - 1 - i;
+            float y = (float) (base + linhaDeBaixo * esp);
+            lista.add(criar(p, alvo.get(i), y));
+        }
+        displays.put(p.getUniqueId(), lista);
+        assinaturas.put(p.getUniqueId(), assinatura(alvo));
+    }
+
+    /** Roda a cada 1s: reanexa placas perdidas (teleporte, respawn) e atualiza grupos expirados. */
+    private void manter() {
+        boolean ativo = plugin.getConfig().getBoolean("tags.ativado", true);
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (!ativo) {
+                remover(p);
+                continue;
+            }
+            revisar(p);
+        }
+    }
+
+    /** So reconstroi se os grupos mudaram ou se a placa se perdeu. */
+    void revisar(Player p) {
+        if (p.isDead()) {
+            return;
+        }
+        List<GroupDef> alvo = escolher(p);
+        List<TextDisplay> atuais = displays.get(p.getUniqueId());
+        if (alvo.isEmpty() && atuais == null) {
+            return;
+        }
+        String sig = assinatura(alvo);
+        if (atuais == null || !sig.equals(assinaturas.get(p.getUniqueId())) || !integro(p, atuais)) {
+            atualizar(p);
+        }
+    }
+
+    private boolean integro(Player p, List<TextDisplay> lista) {
+        for (TextDisplay d : lista) {
+            if (!d.isValid() || !d.getWorld().equals(p.getWorld())) {
+                return false;
+            }
+            if (!p.getPassengers().contains(d)) {
+                if (!p.addPassenger(d)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private String assinatura(List<GroupDef> l) {
+        StringBuilder sb = new StringBuilder();
+        for (GroupDef g : l) {
+            sb.append(g.id()).append(';');
+        }
+        return sb.toString();
+    }
+
+    /** Escolhe o rank e o vip de maior prioridade a partir dos grupos do LuckPerms. */
+    private List<GroupDef> escolher(Player p) {
+        User u = lp.getUserManager().getUser(p.getUniqueId());
+        if (u == null) {
+            return List.of();
+        }
+        GroupDef rank = null;
+        GroupDef vip = null;
+        for (Group g : u.getInheritedGroups(u.getQueryOptions())) {
+            GroupDef d = plugin.grupo(g.getName());
+            if (d == null) {
+                continue;
+            }
+            if (d.tipo() == GroupDef.Tipo.RANK) {
+                if (rank == null || d.prioridade() > rank.prioridade()) {
+                    rank = d;
+                }
+            } else {
+                if (vip == null || d.prioridade() > vip.prioridade()) {
+                    vip = d;
+                }
+            }
+        }
+        List<String> ordem = plugin.getConfig().getStringList("tags.ordem");
+        if (ordem.isEmpty()) {
+            ordem = List.of("rank", "vip");
+        }
+        List<GroupDef> r = new ArrayList<>();
+        for (String o : ordem) {
+            if (o.equalsIgnoreCase("rank") && rank != null) {
+                r.add(rank);
+            } else if (o.equalsIgnoreCase("vip") && vip != null) {
+                r.add(vip);
+            }
+        }
+        return r;
+    }
+
+    private TextDisplay criar(Player p, GroupDef g, float y) {
+        FileConfiguration c = plugin.getConfig();
+        float escala = (float) c.getDouble("tags.escala", 1.0);
+        int alfa = Math.max(0, Math.min(255, c.getInt("tags.opacidade-fundo", 255)));
+        float visao = (float) c.getDouble("tags.distancia-visao", 0.6);
+        boolean modoGlifo = "glifo".equalsIgnoreCase(c.getString("tags.modo", "glifo"))
+                && g.glifo() != null && !g.glifo().isBlank();
+        Component texto;
+        Color fundoArgb;
+        boolean sombra;
+        if (modoGlifo) {
+            // Imagem da tag (resource pack): sem fundo e sem sombra, a propria imagem ja tem borda e sombra.
+            texto = Component.text(g.glifo()).color(NamedTextColor.WHITE);
+            fundoArgb = Color.fromARGB(0, 0, 0, 0);
+            sombra = false;
+        } else {
+            texto = Component.text(" " + g.tagTexto() + " ")
+                    .color(U.tc(g.corTexto()))
+                    .decoration(TextDecoration.BOLD, g.negrito());
+            Color fundo = U.bk(g.corFundo());
+            fundoArgb = Color.fromARGB(alfa, fundo.getRed(), fundo.getGreen(), fundo.getBlue());
+            sombra = g.sombra();
+        }
+
+        TextDisplay d = p.getWorld().spawn(p.getLocation(), TextDisplay.class, t -> {
+            t.setPersistent(false);
+            t.text(texto);
+            t.setBillboard(Display.Billboard.CENTER);
+            t.setDefaultBackground(false);
+            t.setBackgroundColor(fundoArgb);
+            t.setShadowed(sombra);
+            t.setSeeThrough(false);
+            t.setAlignment(TextDisplay.TextAlignment.CENTER);
+            t.setLineWidth(1000);
+            t.setViewRange(visao);
+            t.setTransformation(new Transformation(
+                    new Vector3f(0f, y, 0f),
+                    new AxisAngle4f(),
+                    new Vector3f(escala, escala, escala),
+                    new AxisAngle4f()));
+        });
+        p.addPassenger(d);
+        if (c.getBoolean("tags.ocultar-de-si-mesmo", true)) {
+            p.hideEntity(plugin, d);
+        }
+        return d;
+    }
+}
