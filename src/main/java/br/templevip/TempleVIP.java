@@ -56,6 +56,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.meta.FireworkMeta;
@@ -682,6 +683,16 @@ final class Eventos implements Listener {
     }
 
     @EventHandler
+    public void mudouMundo(PlayerChangedWorldEvent e) {
+        Player p = e.getPlayer();
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (p.isOnline()) {
+                plugin.tags().atualizar(p);
+            }
+        }, 2L);
+    }
+
+    @EventHandler
     public void sair(PlayerQuitEvent e) {
         plugin.tags().remover(e.getPlayer());
     }
@@ -828,6 +839,7 @@ final class TagManager {
     private final Map<UUID, List<TextDisplay>> displays = new HashMap<>();
     private final Map<UUID, String> assinaturas = new HashMap<>();
     private BukkitTask tarefa;
+    private BukkitTask seguirTarefa;
 
     TagManager(TempleVIP plugin, LuckPerms lp) {
         this.plugin = plugin;
@@ -838,6 +850,7 @@ final class TagManager {
         parar();
         removerTodos();
         tarefa = Bukkit.getScheduler().runTaskTimer(plugin, this::manter, 40L, 20L);
+        seguirTarefa = Bukkit.getScheduler().runTaskTimer(plugin, this::seguir, 1L, 1L);
         for (Player p : Bukkit.getOnlinePlayers()) {
             atualizar(p);
         }
@@ -847,6 +860,10 @@ final class TagManager {
         if (tarefa != null) {
             tarefa.cancel();
             tarefa = null;
+        }
+        if (seguirTarefa != null) {
+            seguirTarefa.cancel();
+            seguirTarefa = null;
         }
     }
 
@@ -895,7 +912,42 @@ final class TagManager {
         assinaturas.put(p.getUniqueId(), assinatura(alvo));
     }
 
-    /** Roda a cada 1s: reanexa placas perdidas (teleporte, respawn) e atualiza grupos expirados. */
+    /**
+     * Roda todo tick: as placas NAO sao montadas no jogador (isso bloqueava teleportes e portais),
+     * elas apenas acompanham a posicao dele.
+     */
+    private void seguir() {
+        List<Player> refazer = null;
+        for (Map.Entry<UUID, List<TextDisplay>> e : displays.entrySet()) {
+            Player p = Bukkit.getPlayer(e.getKey());
+            if (p == null || !p.isOnline()) {
+                continue;
+            }
+            Location alvo = p.getLocation().add(0, p.getHeight(), 0);
+            for (TextDisplay d : e.getValue()) {
+                if (!d.isValid()) {
+                    continue;
+                }
+                if (!d.getWorld().equals(p.getWorld())) {
+                    if (refazer == null) {
+                        refazer = new ArrayList<>();
+                    }
+                    if (!refazer.contains(p)) {
+                        refazer.add(p);
+                    }
+                    continue;
+                }
+                d.teleport(alvo);
+            }
+        }
+        if (refazer != null) {
+            for (Player p : refazer) {
+                atualizar(p);
+            }
+        }
+    }
+
+    /** Roda a cada 1s: recria placas perdidas e atualiza grupos expirados. */
     private void manter() {
         boolean ativo = plugin.getConfig().getBoolean("tags.ativado", true);
         for (Player p : Bukkit.getOnlinePlayers()) {
@@ -927,11 +979,6 @@ final class TagManager {
         for (TextDisplay d : lista) {
             if (!d.isValid() || !d.getWorld().equals(p.getWorld())) {
                 return false;
-            }
-            if (!p.getPassengers().contains(d)) {
-                if (!p.addPassenger(d)) {
-                    return false;
-                }
             }
         }
         return true;
@@ -1031,7 +1078,7 @@ final class TagManager {
             sombra = g.sombra();
         }
 
-        TextDisplay d = p.getWorld().spawn(p.getLocation(), TextDisplay.class, t -> {
+        TextDisplay d = p.getWorld().spawn(p.getLocation().add(0, p.getHeight(), 0), TextDisplay.class, t -> {
             t.setPersistent(false);
             t.text(texto);
             t.setBillboard(Display.Billboard.CENTER);
@@ -1042,13 +1089,13 @@ final class TagManager {
             t.setAlignment(TextDisplay.TextAlignment.CENTER);
             t.setLineWidth(1000);
             t.setViewRange(visao);
+            t.setTeleportDuration(2);
             t.setTransformation(new Transformation(
                     new Vector3f(0f, y, 0f),
                     new AxisAngle4f(),
                     new Vector3f(escala, escala, escala),
                     new AxisAngle4f()));
         });
-        p.addPassenger(d);
         if (c.getBoolean("tags.ocultar-de-si-mesmo", true)) {
             p.hideEntity(plugin, d);
         }
