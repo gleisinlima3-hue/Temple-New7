@@ -22,6 +22,8 @@ import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.title.Title;
 
+import me.clip.placeholderapi.expansion.PlaceholderExpansion;
+
 import net.luckperms.api.LuckPerms;
 import net.luckperms.api.event.EventSubscription;
 import net.luckperms.api.event.node.NodeAddEvent;
@@ -38,6 +40,7 @@ import org.bukkit.Color;
 import org.bukkit.FireworkEffect;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.SoundCategory;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -82,6 +85,7 @@ public final class TempleVIP extends JavaPlugin {
     private Celebration celebration;
     private TagManager tagManager;
     private NamespacedKey fogoKey;
+    private Expansao expansao;
 
     @Override
     public void onEnable() {
@@ -117,11 +121,24 @@ public final class TempleVIP extends JavaPlugin {
         registrarLuckPerms();
         tagManager.iniciar();
 
+        if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
+            expansao = new Expansao(this);
+            expansao.register();
+            getLogger().info("PlaceholderAPI encontrado: %templevip_rank%, %templevip_vip%, %templevip_chat% e %templevip_both% registrados.");
+        }
+
         getLogger().info("TempleVIP ativado com " + grupos.size() + " grupos configurados.");
     }
 
     @Override
     public void onDisable() {
+        if (expansao != null) {
+            try {
+                expansao.unregister();
+            } catch (Exception ignored) {
+            }
+            expansao = null;
+        }
         for (EventSubscription<?> s : subs) {
             try {
                 s.close();
@@ -928,6 +945,30 @@ final class TagManager {
         return sb.toString();
     }
 
+    /** Retorna {rank, vip} de maior prioridade (null se nao tiver). */
+    GroupDef[] rankEVip(Player p) {
+        User u = lp.getUserManager().getUser(p.getUniqueId());
+        GroupDef rank = null;
+        GroupDef vip = null;
+        if (u == null) {
+            return new GroupDef[] {null, null};
+        }
+        for (Group g : u.getInheritedGroups(u.getQueryOptions())) {
+            GroupDef d = plugin.grupo(g.getName());
+            if (d == null) {
+                continue;
+            }
+            if (d.tipo() == GroupDef.Tipo.RANK) {
+                if (rank == null || d.prioridade() > rank.prioridade()) {
+                    rank = d;
+                }
+            } else if (vip == null || d.prioridade() > vip.prioridade()) {
+                vip = d;
+            }
+        }
+        return new GroupDef[] {rank, vip};
+    }
+
     /** Escolhe o rank e o vip de maior prioridade a partir dos grupos do LuckPerms. */
     private List<GroupDef> escolher(Player p) {
         User u = lp.getUserManager().getUser(p.getUniqueId());
@@ -1012,5 +1053,70 @@ final class TagManager {
             p.hideEntity(plugin, d);
         }
         return d;
+    }
+}
+
+/** Placeholders do PlaceholderAPI: %templevip_rank% %templevip_vip% %templevip_chat% %templevip_both% */
+final class Expansao extends PlaceholderExpansion {
+    private final TempleVIP plugin;
+
+    Expansao(TempleVIP plugin) {
+        this.plugin = plugin;
+    }
+
+    @Override
+    public String getIdentifier() {
+        return "templevip";
+    }
+
+    @Override
+    public String getAuthor() {
+        return "TempleVIP";
+    }
+
+    @Override
+    public String getVersion() {
+        return plugin.getPluginMeta().getVersion();
+    }
+
+    @Override
+    public boolean persist() {
+        return true;
+    }
+
+    @Override
+    public String onRequest(OfflinePlayer off, String params) {
+        if (off == null) {
+            return "";
+        }
+        Player p = off.getPlayer();
+        if (p == null) {
+            return "";
+        }
+        GroupDef[] rv = plugin.tags().rankEVip(p);
+        String esp = plugin.getConfig().getString("placeholders.espaco-depois", " ");
+        switch (params.toLowerCase(Locale.ROOT)) {
+            case "rank":
+                return texto(rv[0], esp);
+            case "vip":
+                return texto(rv[1], esp);
+            case "chat":
+            case "tag":
+                // Rank tem preferencia; sem rank (ou so default), mostra o VIP.
+                return texto(rv[0] != null ? rv[0] : rv[1], esp);
+            case "both":
+            case "ambos":
+                return texto(rv[0], esp) + texto(rv[1], esp);
+            default:
+                return null;
+        }
+    }
+
+    private String texto(GroupDef g, String esp) {
+        if (g == null) {
+            return "";
+        }
+        String s = g.glifo() != null && !g.glifo().isBlank() ? g.glifo() : "[" + g.nome() + "]";
+        return s + esp;
     }
 }
