@@ -3,10 +3,12 @@ package br.templevip;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
@@ -65,6 +67,8 @@ import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.scoreboard.Scoreboard;
+import org.bukkit.scoreboard.Team;
 import org.bukkit.util.Transformation;
 import org.joml.AxisAngle4f;
 import org.joml.Vector3f;
@@ -181,7 +185,8 @@ public final class TempleVIP extends JavaPlugin {
                     g.getBoolean("tag.sombra", true),
                     g.getString("cor", fundo),
                     fogos,
-                    g.getString("tag.glifo", ""));
+                    g.getString("tag.glifo", ""),
+                    g.getStringList("nome-gradiente"));
             grupos.put(def.id(), def);
         }
     }
@@ -209,6 +214,9 @@ public final class TempleVIP extends JavaPlugin {
                 return;
             }
             UUID id = u.getUniqueId();
+            if (!in.hasExpiry()) {
+                lpService.limparVipsInferiores(id, g);
+            }
             Bukkit.getScheduler().runTask(this, () -> {
                 Player p = Bukkit.getPlayer(id);
                 if (p != null && p.isOnline()) {
@@ -268,7 +276,8 @@ public final class TempleVIP extends JavaPlugin {
 
 /** Definicao de um grupo (rank ou vip) lida do config.yml. */
 record GroupDef(String id, Tipo tipo, String nome, int prioridade, String tagTexto, String corTexto,
-                String corFundo, boolean negrito, boolean sombra, String cor, List<String> fogos, String glifo) {
+                String corFundo, boolean negrito, boolean sombra, String cor, List<String> fogos, String glifo,
+                List<String> gradiente) {
     enum Tipo { RANK, VIP }
 
     Component nomeColorido() {
@@ -288,6 +297,16 @@ final class U {
     static Color bk(String hex) {
         TextColor c = tc(hex);
         return Color.fromRGB(c.red(), c.green(), c.blue());
+    }
+
+    /** Mistura a cor a com a cor b (r = 0 a 1) e devolve #RRGGBB. */
+    static String misturar(String a, String b, double r) {
+        TextColor x = tc(a);
+        TextColor y = tc(b);
+        int rr = (int) Math.round(x.red() + (y.red() - x.red()) * r);
+        int gg = (int) Math.round(x.green() + (y.green() - x.green()) * r);
+        int bb = (int) Math.round(x.blue() + (y.blue() - x.blue()) * r);
+        return String.format("#%02X%02X%02X", rr, gg, bb);
     }
 
     static float num(String[] x, int i, float padrao) {
@@ -407,6 +426,18 @@ final class LpService {
                     }
                 }
             }).thenApply(v -> (String) null);
+        });
+    }
+
+    /** Ao ganhar um VIP permanente, os VIPs de prioridade menor saem. Os de prioridade maior ficam. */
+    void limparVipsInferiores(UUID id, GroupDef g) {
+        lp.getUserManager().modifyUser(id, user -> {
+            for (InheritanceNode n : new ArrayList<>(user.getNodes(NodeType.INHERITANCE))) {
+                GroupDef o = plugin.grupo(n.getGroupName());
+                if (o != null && o.tipo() == GroupDef.Tipo.VIP && o.prioridade() < g.prioridade()) {
+                    user.data().remove(n);
+                }
+            }
         });
     }
 
@@ -694,7 +725,7 @@ final class Eventos implements Listener {
 
     @EventHandler
     public void sair(PlayerQuitEvent e) {
-        plugin.tags().remover(e.getPlayer());
+        plugin.tags().limparJogador(e.getPlayer());
     }
 
     /** Fogos da celebracao nunca causam dano. */
@@ -832,12 +863,16 @@ final class Celebration {
     }
 }
 
-/** Placas quadradas pixeladas em cima da cabeca (TextDisplay montado no jogador). */
+/** Tag em pixel art e nome com gradiente em cima da cabeca (TextDisplay que acompanha o jogador). */
 final class TagManager {
+    private static final String TIME_PROPRIO = "tvip_oculto";
+
     private final TempleVIP plugin;
     private final LuckPerms lp;
     private final Map<UUID, List<TextDisplay>> displays = new HashMap<>();
     private final Map<UUID, String> assinaturas = new HashMap<>();
+    private final Map<String, Team.OptionStatus> originais = new HashMap<>();
+    private final Set<UUID> noTimeProprio = new HashSet<>();
     private BukkitTask tarefa;
     private BukkitTask seguirTarefa;
 
@@ -868,9 +903,6 @@ final class TagManager {
     }
 
     void removerTodos() {
-        for (Player p : Bukkit.getOnlinePlayers()) {
-            remover(p);
-        }
         for (List<TextDisplay> l : displays.values()) {
             for (TextDisplay d : l) {
                 d.remove();
@@ -878,6 +910,7 @@ final class TagManager {
         }
         displays.clear();
         assinaturas.clear();
+        restaurarNomes();
     }
 
     void remover(Player p) {
@@ -890,31 +923,47 @@ final class TagManager {
         }
     }
 
-    /** Reconstroi as placas do jogador. */
+    /** Chamado quando o jogador sai do servidor. */
+    void limparJogador(Player p) {
+        remover(p);
+        if (noTimeProprio.remove(p.getUniqueId())) {
+            Team t = Bukkit.getScoreboardManager().getMainScoreboard().getTeam(TIME_PROPRIO);
+            if (t != null) {
+                t.removeEntry(p.getName());
+            }
+        }
+    }
+
+    /** Reconstroi a tag e o nome do jogador. */
     void atualizar(Player p) {
         remover(p);
-        if (!plugin.getConfig().getBoolean("tags.ativado", true) || p.isDead()) {
+        FileConfiguration c = plugin.getConfig();
+        boolean tagsOn = c.getBoolean("tags.ativado", true);
+        boolean nomeOn = c.getBoolean("nome.ativado", true);
+        if ((!tagsOn && !nomeOn) || p.isDead()) {
             return;
         }
         List<GroupDef> alvo = escolher(p);
-        if (alvo.isEmpty()) {
-            return;
-        }
         List<TextDisplay> lista = new ArrayList<>();
-        double base = plugin.getConfig().getDouble("tags.altura-base", 0.55);
-        double esp = plugin.getConfig().getDouble("tags.espacamento", 0.32);
-        for (int i = 0; i < alvo.size(); i++) {
-            int linhaDeBaixo = alvo.size() - 1 - i;
-            float y = (float) (base + linhaDeBaixo * esp);
-            lista.add(criar(p, alvo.get(i), y));
+        if (tagsOn) {
+            double base = c.getDouble("tags.altura-base", 0.95);
+            double esp = c.getDouble("tags.espacamento", 0.30);
+            for (int i = 0; i < alvo.size(); i++) {
+                int linhaDeBaixo = alvo.size() - 1 - i;
+                lista.add(criarTag(p, alvo.get(i), (float) (base + linhaDeBaixo * esp)));
+            }
+        }
+        if (nomeOn) {
+            lista.add(criarNome(p, alvo.isEmpty() ? null : alvo.get(0)));
+            ocultarNomeOriginal(p);
         }
         displays.put(p.getUniqueId(), lista);
         assinaturas.put(p.getUniqueId(), assinatura(alvo));
     }
 
     /**
-     * Roda todo tick: as placas NAO sao montadas no jogador (isso bloqueava teleportes e portais),
-     * elas apenas acompanham a posicao dele.
+     * Roda todo tick: os displays NAO sao montados no jogador (isso bloqueava teleportes e portais),
+     * eles apenas acompanham a posicao dele.
      */
     private void seguir() {
         List<Player> refazer = null;
@@ -947,9 +996,10 @@ final class TagManager {
         }
     }
 
-    /** Roda a cada 1s: recria placas perdidas e atualiza grupos expirados. */
+    /** Roda a cada 1s: recria o que se perdeu e atualiza grupos que expiraram. */
     private void manter() {
-        boolean ativo = plugin.getConfig().getBoolean("tags.ativado", true);
+        FileConfiguration c = plugin.getConfig();
+        boolean ativo = c.getBoolean("tags.ativado", true) || c.getBoolean("nome.ativado", true);
         for (Player p : Bukkit.getOnlinePlayers()) {
             if (!ativo) {
                 remover(p);
@@ -959,19 +1009,19 @@ final class TagManager {
         }
     }
 
-    /** So reconstroi se os grupos mudaram ou se a placa se perdeu. */
+    /** So reconstroi se os grupos mudaram ou se algo se perdeu. */
     void revisar(Player p) {
         if (p.isDead()) {
             return;
         }
-        List<GroupDef> alvo = escolher(p);
         List<TextDisplay> atuais = displays.get(p.getUniqueId());
-        if (alvo.isEmpty() && atuais == null) {
-            return;
-        }
-        String sig = assinatura(alvo);
+        String sig = assinatura(escolher(p));
         if (atuais == null || !sig.equals(assinaturas.get(p.getUniqueId())) || !integro(p, atuais)) {
             atualizar(p);
+            return;
+        }
+        if (plugin.getConfig().getBoolean("nome.ativado", true)) {
+            ocultarNomeOriginal(p);
         }
     }
 
@@ -1016,49 +1066,37 @@ final class TagManager {
         return new GroupDef[] {rank, vip};
     }
 
-    /** Escolhe o rank e o vip de maior prioridade a partir dos grupos do LuckPerms. */
+    /** Grupos que aparecem: por padrao UM so (rank tem preferencia; sem rank, o vip mais alto). */
     private List<GroupDef> escolher(Player p) {
-        User u = lp.getUserManager().getUser(p.getUniqueId());
-        if (u == null) {
-            return List.of();
-        }
-        GroupDef rank = null;
-        GroupDef vip = null;
-        for (Group g : u.getInheritedGroups(u.getQueryOptions())) {
-            GroupDef d = plugin.grupo(g.getName());
-            if (d == null) {
-                continue;
+        GroupDef[] rv = rankEVip(p);
+        List<GroupDef> r = new ArrayList<>();
+        String modo = plugin.getConfig().getString("tags.mostrar", "um");
+        if ("um".equalsIgnoreCase(modo)) {
+            if (rv[0] != null) {
+                r.add(rv[0]);
+            } else if (rv[1] != null) {
+                r.add(rv[1]);
             }
-            if (d.tipo() == GroupDef.Tipo.RANK) {
-                if (rank == null || d.prioridade() > rank.prioridade()) {
-                    rank = d;
-                }
-            } else {
-                if (vip == null || d.prioridade() > vip.prioridade()) {
-                    vip = d;
-                }
-            }
+            return r;
         }
         List<String> ordem = plugin.getConfig().getStringList("tags.ordem");
         if (ordem.isEmpty()) {
             ordem = List.of("rank", "vip");
         }
-        List<GroupDef> r = new ArrayList<>();
         for (String o : ordem) {
-            if (o.equalsIgnoreCase("rank") && rank != null) {
-                r.add(rank);
-            } else if (o.equalsIgnoreCase("vip") && vip != null) {
-                r.add(vip);
+            if (o.equalsIgnoreCase("rank") && rv[0] != null) {
+                r.add(rv[0]);
+            } else if (o.equalsIgnoreCase("vip") && rv[1] != null) {
+                r.add(rv[1]);
             }
         }
         return r;
     }
 
-    private TextDisplay criar(Player p, GroupDef g, float y) {
+    private TextDisplay criarTag(Player p, GroupDef g, float y) {
         FileConfiguration c = plugin.getConfig();
-        float escala = (float) c.getDouble("tags.escala", 1.0);
+        float escala = (float) c.getDouble("tags.escala", 2.0);
         int alfa = Math.max(0, Math.min(255, c.getInt("tags.opacidade-fundo", 255)));
-        float visao = (float) c.getDouble("tags.distancia-visao", 0.6);
         boolean modoGlifo = "glifo".equalsIgnoreCase(c.getString("tags.modo", "glifo"))
                 && g.glifo() != null && !g.glifo().isBlank();
         Component texto;
@@ -1077,13 +1115,44 @@ final class TagManager {
             fundoArgb = Color.fromARGB(alfa, fundo.getRed(), fundo.getGreen(), fundo.getBlue());
             sombra = g.sombra();
         }
+        return novoDisplay(p, texto, fundoArgb, sombra, y, escala);
+    }
 
+    private TextDisplay criarNome(Player p, GroupDef g) {
+        FileConfiguration c = plugin.getConfig();
+        float y = (float) c.getDouble("nome.altura", 0.50);
+        float escala = (float) c.getDouble("nome.escala", 1.0);
+        int alfa = Math.max(0, Math.min(255, c.getInt("nome.fundo-alpha", 64)));
+        return novoDisplay(p, nomeComGradiente(p, g), Color.fromARGB(alfa, 0, 0, 0), true, y, escala);
+    }
+
+    /** Nome do jogador em gradiente com a cor do grupo exibido. */
+    private Component nomeComGradiente(Player p, GroupDef g) {
+        FileConfiguration c = plugin.getConfig();
+        String mm;
+        if (g == null) {
+            mm = "<color:" + c.getString("nome.cor-padrao", "#FFFFFF") + "><n></color>";
+        } else if (!c.getBoolean("nome.gradiente", true)) {
+            mm = "<color:" + g.corFundo() + "><n></color>";
+        } else if (g.gradiente() != null && g.gradiente().size() >= 2) {
+            mm = "<gradient:" + String.join(":", g.gradiente()) + "><n></gradient>";
+        } else {
+            String claro = U.misturar(g.corFundo(), "#FFFFFF", 0.40);
+            String escuro = U.misturar(g.corFundo(), "#000000", 0.45);
+            mm = "<gradient:" + claro + ":" + g.corFundo() + ":" + escuro + "><n></gradient>";
+        }
+        return TempleVIP.MM.deserialize(mm, Placeholder.unparsed("n", p.getName()));
+    }
+
+    private TextDisplay novoDisplay(Player p, Component texto, Color fundo, boolean sombra, float y, float escala) {
+        FileConfiguration c = plugin.getConfig();
+        float visao = (float) c.getDouble("tags.distancia-visao", 0.6);
         TextDisplay d = p.getWorld().spawn(p.getLocation().add(0, p.getHeight(), 0), TextDisplay.class, t -> {
             t.setPersistent(false);
             t.text(texto);
             t.setBillboard(Display.Billboard.CENTER);
             t.setDefaultBackground(false);
-            t.setBackgroundColor(fundoArgb);
+            t.setBackgroundColor(fundo);
             t.setShadowed(sombra);
             t.setSeeThrough(false);
             t.setAlignment(TextDisplay.TextAlignment.CENTER);
@@ -1100,6 +1169,45 @@ final class TagManager {
             p.hideEntity(plugin, d);
         }
         return d;
+    }
+
+    /** Esconde o nome original (o nome novo e o display com gradiente). */
+    private void ocultarNomeOriginal(Player p) {
+        if (!plugin.getConfig().getBoolean("nome.ocultar-original", true)) {
+            return;
+        }
+        Scoreboard sb = Bukkit.getScoreboardManager().getMainScoreboard();
+        Team t = sb.getEntryTeam(p.getName());
+        if (t == null) {
+            t = sb.getTeam(TIME_PROPRIO);
+            if (t == null) {
+                t = sb.registerNewTeam(TIME_PROPRIO);
+            }
+            t.addEntry(p.getName());
+            noTimeProprio.add(p.getUniqueId());
+        }
+        Team.OptionStatus atual = t.getOption(Team.Option.NAME_TAG_VISIBILITY);
+        if (atual != Team.OptionStatus.NEVER) {
+            originais.putIfAbsent(t.getName(), atual);
+            t.setOption(Team.Option.NAME_TAG_VISIBILITY, Team.OptionStatus.NEVER);
+        }
+    }
+
+    /** Devolve a visibilidade original dos nomes (ao desligar ou recarregar). */
+    private void restaurarNomes() {
+        Scoreboard sb = Bukkit.getScoreboardManager().getMainScoreboard();
+        for (Map.Entry<String, Team.OptionStatus> e : originais.entrySet()) {
+            Team t = sb.getTeam(e.getKey());
+            if (t != null && !TIME_PROPRIO.equals(e.getKey())) {
+                t.setOption(Team.Option.NAME_TAG_VISIBILITY, e.getValue());
+            }
+        }
+        originais.clear();
+        Team proprio = sb.getTeam(TIME_PROPRIO);
+        if (proprio != null) {
+            proprio.unregister();
+        }
+        noTimeProprio.clear();
     }
 }
 
